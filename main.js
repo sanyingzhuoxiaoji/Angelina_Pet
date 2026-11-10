@@ -168,7 +168,7 @@ function resolveForm() {
   if (['work', 'workEnd', 'rest', 'restEnd'].includes(pomodoro.phase)) {
     if (pomodoro.phase === 'work') return 'work';
     if (pomodoro.phase === 'workEnd') return 'workEnd';
-    if (pomodoro.phase === 'rest') return Math.random() < 0.5 ? 'rest' : 'restAlt';
+    if (pomodoro.phase === 'rest') return 'rest';
     return 'restEnd';
   }
   if (activity === 'idlePose') return currentIdleForm;

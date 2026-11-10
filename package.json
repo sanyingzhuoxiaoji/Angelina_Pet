@@ -1,7 +1,7 @@
 {
   "name": "angelina-pet",
   "productName": "安洁莉娜桌宠",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "明日方舟安洁莉娜桌宠 - GIF 桌宠 + 番茄钟 + 便签待办只读展示",
   "main": "main.js",
   "scripts": {
@@ -18,6 +18,7 @@
   "build": {
     "appId": "com.sanyingzhuo.angelina-pet",
     "productName": "安洁莉娜桌宠",
+    "artifactName": "angelina-pet-setup-${version}.${ext}",
     "directories": {
       "output": "release"
     },

@@ -105,3 +105,9 @@ test('a session ending during fullscreen does not restore a stale timer on exit'
   assert.equal(h.run('petWin.isVisible()'), true);
   assert.equal(h.run('timerWin.isVisible()'), false);
 });
+
+test('rest phase always selects the seaside form', () => {
+  const h = createHarness();
+  h.run("settings.manualForm = null; activity = 'idle'; pomodoro.phase = 'rest'; Math.random = () => 0.75;");
+  assert.equal(h.run('resolveForm()'), 'rest');
+});

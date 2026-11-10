@@ -14,11 +14,11 @@ html, body {
 .bubble {
   position: absolute;
   top: auto;
-  bottom: 248px;               /* 底边距窗口底 248px ≈ 图区顶(240)+8px,即紧贴头顶 */
+  bottom: calc(248px + var(--pet-lift, 0px));
   left: 50%;
   transform: translateX(-50%);
   max-width: 96%;
-  max-height: 140px;
+  max-height: calc(140px - var(--pet-lift, 0px));
   overflow: hidden;            /* 超长文本向上生长,超出窗口裁剪 */
   padding: 8px 12px;
   background: rgba(255, 255, 255, 0.95);
@@ -53,9 +53,14 @@ html, body {
 #pet {
   position: absolute;
   left: 0;
-  bottom: 0;
+  bottom: var(--pet-lift, 0px);
   width: 100%;
   height: 240px;   /* 与 main.js PET_SIZE 一致 */
   object-fit: contain;
   -webkit-user-drag: none;
+}
+
+/* 海边裙摆触及画布底边:人物与气泡一起上移,给下方计时纸片留空。 */
+.rest-layout {
+  --pet-lift: 52px;
 }

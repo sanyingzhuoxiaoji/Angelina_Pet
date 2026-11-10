@@ -24,6 +24,7 @@ const FORM_SRC = {
 window.angelinaApi.onForm((form) => {
   const src = FORM_SRC[form] || FORM_SRC.idle;
   if (pet.getAttribute('src') !== src) pet.setAttribute('src', src);
+  document.body.classList.toggle('rest-layout', form === 'rest');
   pet.style.transform = '';          // 换形态复位镜像,由 form:dir 重新决定
 });
 
