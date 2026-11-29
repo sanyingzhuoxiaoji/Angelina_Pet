@@ -1283,37 +1283,105 @@ ipcMain.on('panel:ready', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 全屏让位(移植便签方案):常驻 PowerShell 轮询前台窗口,600ms/拍
-// 前台窗口完整覆盖显示器且非桌面类名 → 全屏应用,三窗口隐藏让位;退出自愈恢复
+// 窗口层级:复用 Windows 前台轮询(600ms/拍)。真正全屏时让位,
+// 其余时间只在桌宠或计时被压住时恢复置顶，不改变焦点。
 // ---------------------------------------------------------------------------
-const FS_SHELL_CLASSES = new Set(['Progman', 'WorkerW', 'Shell_TrayWnd']);   // 桌面/任务栏不算全屏
 let fsWatcher = null;
 let panelWasVisible = false;
 let settingsWasVisible = false;
 
-function startFullscreenWatcher() {
+function startOverlayWatcher() {
+  const hwnd = (win) => win.getNativeWindowHandle().readBigInt64LE();
   const ps = `
 Add-Type @"
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
-public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-public class FW {
+public static class OverlayWindows {
+  struct Rect { public int Left, Top, Right, Bottom; }
+  struct MonitorInfo { public int Size; public Rect Bounds, WorkArea; public uint Flags; }
+
+  const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+  const int WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_EX_TOPMOST = 0x0008;
+  const uint GW_HWNDPREV = 3, MONITOR_DEFAULTTONEAREST = 2;
+  const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10;
+  static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint points);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+
+  public static bool IsOwnedBy(IntPtr window, uint pid) {
+    uint owner;
+    return GetWindowThreadProcessId(window, out owner) != 0 && owner == pid;
+  }
+
+  public static bool IsFullscreen(IntPtr window, IntPtr pet) {
+    // F11 等可保留 WS_MAXIMIZE，但会移除窗框；普通最大化不能算全屏。
+    if (IsZoomed(window) && (GetWindowLongW(window, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)) != 0)
+      return false;
+    var monitor = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+    Rect client;
+    if (!GetMonitorInfoW(MonitorFromWindow(pet, MONITOR_DEFAULTTONEAREST), ref monitor) ||
+        !GetClientRect(window, out client)) return false;
+    MapWindowPoints(window, IntPtr.Zero, ref client, 2);
+    Rect bounds = monitor.Bounds;
+    if (client.Left > bounds.Left || client.Top > bounds.Top ||
+        client.Right < bounds.Right || client.Bottom < bounds.Bottom) return false;
+    var name = new StringBuilder(256);
+    GetClassName(window, name, name.Capacity);
+    string cls = name.ToString();
+    return cls != "Progman" && cls != "WorkerW" && cls != "Shell_TrayWnd";
+  }
+
+  static bool NeedsRaise(IntPtr window, IntPtr pet, uint pid) {
+    Rect bounds;
+    if (!IsWindowVisible(window) || !GetWindowRect(window, out bounds)) return false;
+    if ((GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return true;
+    for (IntPtr above = GetWindow(window, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV)) {
+      Rect rect;
+      if (IsWindowVisible(above) && GetWindowRect(above, out rect) &&
+          rect.Left < bounds.Right && rect.Right > bounds.Left &&
+          rect.Top < bounds.Bottom && rect.Bottom > bounds.Top &&
+          (above == pet || !IsOwnedBy(above, pid))) return true;
+    }
+    return false;
+  }
+
+  static void Raise(IntPtr window, uint pid) {
+    if (IsWindowVisible(window) && IsOwnedBy(window, pid))
+      SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+
+  public static void KeepAbove(IntPtr pet, IntPtr timer, uint pid) {
+    if (!NeedsRaise(pet, pet, pid) && !NeedsRaise(timer, pet, pid)) return;
+    Raise(pet, pid);
+    Raise(timer, pid);
+  }
 }
 "@
-while ($true) {
-  $h = [FW]::GetForegroundWindow()
-  if ($h -ne [IntPtr]::Zero) {
-    $r = New-Object RECT
-    [void][FW]::GetWindowRect($h, [ref]$r)
-    $ex = [FW]::GetWindowLong($h, -20)
-    $sb = New-Object System.Text.StringBuilder 256
-    [void][FW]::GetClassName($h, $sb, 256)
-    Write-Output "$($r.Left),$($r.Top),$($r.Right),$($r.Bottom),$(($ex -band 8) -ne 0),$($sb.ToString())"
+# 原生显示器与窗口坐标统一使用物理像素，不混入 Electron 的 DIP。
+[void][OverlayWindows]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$pet = [IntPtr]${hwnd(petWin)}
+$timer = [IntPtr]${hwnd(timerWin)}
+$owner = ${process.pid}
+while ([OverlayWindows]::IsOwnedBy($pet, $owner)) {
+  $foreground = [OverlayWindows]::GetForegroundWindow()
+  if ($foreground -ne [IntPtr]::Zero) {
+    $fullscreen = [OverlayWindows]::IsFullscreen($foreground, $pet)
+    if (-not $fullscreen) { [OverlayWindows]::KeepAbove($pet, $timer, $owner) }
+    Write-Output $fullscreen
   }
   Start-Sleep -Milliseconds 600
 }`;
@@ -1330,24 +1398,14 @@ while ($true) {
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
-      if (line) handleForegroundLine(line);
+      handleForegroundLine(line);
     }
   });
 }
 
 function handleForegroundLine(line) {
-  if (!petWin || petWin.isDestroyed()) return;
-  const parts = line.split(',');
-  if (parts.length < 6) return;
-  const L = +parts[0], T = +parts[1], R = +parts[2], B = +parts[3];
-  const cls = parts.slice(5).join(',');
-  const b = petWin.getBounds();
-  const monitor = screen.getDisplayNearestPoint({ x: b.x + (b.width >> 1), y: b.y + (b.height >> 1) }).bounds;
-  // 前台窗口完整覆盖整块屏幕(非 workArea)→ 全屏应用;桌面/任务栏类名排除,
-  // 否则点一下桌面(Progman 全屏覆盖)会被误判成全屏
-  const fs = L <= monitor.x && T <= monitor.y
-    && R >= monitor.x + monitor.width && B >= monitor.y + monitor.height
-    && !FS_SHELL_CLASSES.has(cls);
+  if (line !== 'True' && line !== 'False') return;
+  const fs = line === 'True';
   if (fs !== fullscreenActive) {
     fullscreenActive = fs;
     applyOverlayRule();
@@ -1394,12 +1452,15 @@ if (!gotLock) {
     createTimerWindow();
     buildTray();
     watchTodos();
-    startFullscreenWatcher();
+    startOverlayWatcher();
     // 已开启自启动时刷新登录项(应用更新/移动后路径变化可自愈)
     if (settings.autoStart) applyAutoStart(true);
   });
 
-  app.on('before-quit', () => { isQuitting = true; });
+  app.on('before-quit', () => {
+    isQuitting = true;
+    fsWatcher?.kill();
+  });
 
   app.on('window-all-closed', () => {
     // 托盘常驻:不主动退出,只有托盘"退出"才结束

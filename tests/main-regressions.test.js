@@ -23,7 +23,6 @@ function createHarness() {
       requestSingleInstanceLock: () => false, quit() {} },
     ipcMain,
     Notification: { isSupported: () => false },
-    screen: { getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   };
   const context = vm.createContext({
     __dirname: root, console, process, Buffer,
@@ -85,12 +84,12 @@ for (const [name, prepare, finish] of [
 test('fullscreen keeps pet and timer hidden across ticks and restores an active timer', () => {
   const h = createHarness();
   h.run("pomodoro.phase = 'work'; pomodoro.remaining = 60; pomodoro.total = 60;");
-  h.run("handleForegroundLine('0,0,1920,1080,false,FullscreenGame')");
+  h.run("handleForegroundLine('True')");
   assert.equal(h.run('petWin.isVisible()'), false);
   assert.equal(h.run('timerWin.isVisible()'), false);
   h.run('onTick(); pausePomodoro();');
   assert.equal(h.run('timerWin.isVisible()'), false);
-  h.run("handleForegroundLine('100,100,1400,900,false,NormalWindow')");
+  h.run("handleForegroundLine('False')");
   assert.equal(h.run('petWin.isVisible()'), true);
   assert.equal(h.run('timerWin.isVisible()'), true);
   assert.equal(h.run('pomodoro.remaining'), 59);
@@ -99,9 +98,9 @@ test('fullscreen keeps pet and timer hidden across ticks and restores an active 
 test('a session ending during fullscreen does not restore a stale timer on exit', () => {
   const h = createHarness();
   h.run("pomodoro.phase = 'restEnd'; pomodoro.remaining = 1;");
-  h.run("handleForegroundLine('0,0,1920,1080,false,FullscreenGame'); onTick();");
+  h.run("handleForegroundLine('True'); onTick();");
   assert.equal(h.run('pomodoro.phase'), 'idle');
-  h.run("handleForegroundLine('100,100,1400,900,false,NormalWindow')");
+  h.run("handleForegroundLine('False')");
   assert.equal(h.run('petWin.isVisible()'), true);
   assert.equal(h.run('timerWin.isVisible()'), false);
 });
